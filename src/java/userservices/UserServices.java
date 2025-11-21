@@ -1,11 +1,6 @@
-/*
- * To change this template, choose Tools | Templates
- * and open the template in the editor.
- */
 package userservices;
 
 import java.io.IOException;
-import java.io.PrintWriter;
 import java.sql.*;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -14,120 +9,114 @@ import jakarta.servlet.annotation.WebServlet;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 
-/**
- *
- * @author john
- */
 @WebServlet(name = "UserServices", urlPatterns = {"/UserServices"})
 public class UserServices extends HttpServlet {
 
+    // Database connection parameters - keep them consistent with your environment
+    private static final String DB_URL = "jdbc:mariadb://localhost:3306/assign3users?allowMultiQueries=true";
+    private static final String DB_USER = "root";
+    private static final String DB_PASS = "admin123";
+
     /**
-     * Processes requests for both HTTP
-     * <code>GET</code> and
-     * <code>POST</code> methods.
-     *
-     * @param request servlet request
-     * @param response servlet response
-     * @throws ServletException if a servlet-specific error occurs
-     * @throws IOException if an I/O error occurs
+     * Processes requests for POST method only (state changes).
      */
     protected void processRequest(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException, ClassNotFoundException, SQLException {
-        
-        String username=request.getParameter("username");
-        String password=request.getParameter("password");
-        String delete=request.getParameter("delete");
-        
-        //Handle adding a user
-        if (username!=null && password!=null && !username.equals("") && !password.equals(""))
-        {
-            String sql = "INSERT INTO users (username, password) VALUES ('" + username + "', '" + password + "')";
-            
-            runQuery(sql);
-            
-            response.sendRedirect("mainpage.jsp?message=User added to database");
-            
-            
+
+        // Ensure user is logged in (session must exist)
+        HttpSession session = request.getSession(false);
+        if (session == null || session.getAttribute("username") == null) {
+            response.sendRedirect("index.jsp?message=Please+login+first");
+            return;
         }
-        //Handle deleting user
-        else if (delete!=null)
-        {
-            String sql = "delete from users where username='" + delete + "'";
-            
-            runQuery(sql);
-            
-            response.sendRedirect("mainpage.jsp?message=User deleted from database");
+
+        // Validate CSRF token: token must be present in session and request
+        String sessionToken = (String) session.getAttribute("csrfToken");
+        String paramToken = request.getParameter("csrfToken");
+        if (sessionToken == null || paramToken == null || !sessionToken.equals(paramToken)) {
+            // Invalid or missing token
+            response.sendError(HttpServletResponse.SC_FORBIDDEN, "CSRF token missing or invalid");
+            return;
         }
-        
+
+        // Get parameters
+        String username = request.getParameter("username");
+        String password = request.getParameter("password");
+        String delete = request.getParameter("delete");
+
+        // Add user (if username & password provided)
+        if (username != null && password != null && !username.trim().isEmpty() && !password.trim().isEmpty()) {
+            // Use PreparedStatement to prevent SQL injection
+            String sql = "INSERT INTO users (username, password, admin) VALUES (?, ?, 0)";
+            try (Connection conn = getConnection();
+                 PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, username);
+                ps.setString(2, password);
+                ps.executeUpdate();
+            }
+
+            response.sendRedirect("mainpage.jsp?message=User+added+to+database");
+            return;
+        }
+
+        // Delete user (if delete parameter provided)
+        if (delete != null && !delete.trim().isEmpty()) {
+            // Optional: prevent deleting the currently logged-in user
+            String loggedIn = (String) session.getAttribute("username");
+            if (loggedIn != null && loggedIn.equals(delete)) {
+                response.sendRedirect("mainpage.jsp?message=You+cannot+delete+your+own+account");
+                return;
+            }
+
+            // Optional: verify logged-in user is admin before deleting
+            // (If you have admin column, add a check here. For now we proceed.)
+            String sql = "DELETE FROM users WHERE username = ?";
+            try (Connection conn = getConnection();
+                 PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, delete);
+                int rows = ps.executeUpdate();
+                if (rows > 0) {
+                    response.sendRedirect("mainpage.jsp?message=User+deleted+from+database");
+                } else {
+                    response.sendRedirect("mainpage.jsp?message=Delete+failed+or+user+not+found");
+                }
+            }
+            return;
+        }
+
+        // If we get here nothing matched
+        response.sendRedirect("mainpage.jsp?message=No+action+performed");
     }
 
-    public void runQuery(String sql) throws ClassNotFoundException, SQLException
-    {
+    // Helper to get DB connection
+    private Connection getConnection() throws ClassNotFoundException, SQLException {
         Class.forName("org.mariadb.jdbc.Driver");
-        
-        //Open special database connection...
-        Connection conn = DriverManager.getConnection("jdbc:mariadb://localhost:3306/assign3users?allowMultiQueries=true","root","admin123");
-        
-        Statement st = conn.createStatement();
-        
-        st.executeUpdate(sql);
-        
-        st.close();
-        conn.close();
-
+        return DriverManager.getConnection(DB_URL, DB_USER, DB_PASS);
     }
-    
-    // <editor-fold defaultstate="collapsed" desc="HttpServlet methods. Click on the + sign on the left to edit the code.">
-    /**
-     * Handles the HTTP
-     * <code>GET</code> method.
-     *
-     * @param request servlet request
-     * @param response servlet response
-     * @throws ServletException if a servlet-specific error occurs
-     * @throws IOException if an I/O error occurs
-     */
+
+    // Disallow GET for state-changing operations
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
-        try {
-            processRequest(request, response);
-        } catch (ClassNotFoundException ex) {
-            Logger.getLogger(UserServices.class.getName()).log(Level.SEVERE, null, ex);
-        } catch (SQLException ex) {
-            Logger.getLogger(UserServices.class.getName()).log(Level.SEVERE, null, ex);
-        }
+        response.sendError(HttpServletResponse.SC_METHOD_NOT_ALLOWED, "GET not allowed for state changes.");
     }
 
-    /**
-     * Handles the HTTP
-     * <code>POST</code> method.
-     *
-     * @param request servlet request
-     * @param response servlet response
-     * @throws ServletException if a servlet-specific error occurs
-     * @throws IOException if an I/O error occurs
-     */
+    // Allow POST and call processRequest
     @Override
     protected void doPost(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
         try {
             processRequest(request, response);
-        } catch (ClassNotFoundException ex) {
+        } catch (ClassNotFoundException | SQLException ex) {
             Logger.getLogger(UserServices.class.getName()).log(Level.SEVERE, null, ex);
-        } catch (SQLException ex) {
-            Logger.getLogger(UserServices.class.getName()).log(Level.SEVERE, null, ex);
+            response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "Server error");
         }
     }
 
-    /**
-     * Returns a short description of the servlet.
-     *
-     * @return a String containing servlet description
-     */
     @Override
     public String getServletInfo() {
-        return "Short description";
-    }// </editor-fold>
+        return "User services: add/delete users (CSRF protected)";
+    }
 }
